@@ -72,13 +72,17 @@ def collate(
     # sort by descending source length
     src_lengths = torch.LongTensor([s['source'].numel() for s in samples])
 
-    src_img_features = torch.cat([s['src_img_features'] for s in samples], dim=0)
+    images = [s.get("src_img_features") for s in samples]
+    if any(v is None for v in images) and not all(v is None for v in images):
+        raise ValueError("Mixed image and text-only samples")
+    src_img_features = None if images[0] is None else torch.cat(images, dim=0)
 
     src_lengths, sort_order = src_lengths.sort(descending=True)
     id = id.index_select(0, sort_order)
     src_tokens = src_tokens.index_select(0, sort_order)
 
-    src_img_features = src_img_features.index_select(0, sort_order)
+    if src_img_features is not None:
+        src_img_features = src_img_features.index_select(0, sort_order)
 
     prev_output_tokens = None
     target = None
@@ -219,23 +223,9 @@ class LanguagePairDataset(FairseqDataset):
     def __getitem__(self, index):
         tgt_item = self.tgt[index] if self.tgt is not None else None
         src_item = self.src[index]
-        if self.split == 'valid':
-            a = 2 + 3
-            123
-        #############vit#############################
-        # src_img_features = self.src_img_features[index].view(1,197,768)
-        #############################################
-
-        #############resnet#############################
-        # if index == 1999:
-        #     src_img_features = self.src_img_features[index-1].view(1, 49, -1)
-        # else:
-        #     src_img_features = self.src_img_features[index +1].view(1, 49, -1)
-        # src_img_features = torch.ones(1, 49, 2048)
-
-        src_img_features = torch.tensor(self.src_img_features[index]).view(1, 49, -1)
-
-        #############################################
+        src_img_features = None
+        if self.src_img_features is not None:
+            src_img_features = torch.tensor(self.src_img_features[index]).unsqueeze(0)
 
         # Append EOS to end of tgt sentence if it does not have an EOS and remove
         # EOS from ensrc_dataset_color_dictd of src sentence if it exists. This is useful when we use

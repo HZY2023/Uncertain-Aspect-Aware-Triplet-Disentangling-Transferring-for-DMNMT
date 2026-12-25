@@ -48,8 +48,9 @@ PATIENCE="${PATIENCE:-15}"
   --tensorboard-logdir "${TENSORBOARD_LOGDIR}" \
   --log-format simple \
   --save-dir "${SAVE_DIR}" \
+  --eval-bleu-detok space \
   --eval-bleu \
   --eval-bleu-remove-bpe \
   --patience "${PATIENCE}" \
   --fp16 \
-  --ddp-backend no_c10d
+  --ddp-backend no_c10d "$@"

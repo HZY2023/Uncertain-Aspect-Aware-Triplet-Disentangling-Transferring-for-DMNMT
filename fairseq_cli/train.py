@@ -23,8 +23,6 @@ from fairseq.data import iterators
 from fairseq.trainer import Trainer
 from fairseq.meters import StopwatchMeter
 
-from tensorboardX import SummaryWriter
-from ptflops import get_model_complexity_info
 
 class WrappedModel(torch.nn.Module):
     def __init__(self, model):
@@ -34,10 +32,6 @@ class WrappedModel(torch.nn.Module):
     def forward(self, inputs):
         src_tokens, src_img_features = inputs
         return self.model(src_tokens=src_tokens, src_img_features=src_img_features)
-
-writer = SummaryWriter('results/en-de-log/4.11.bleu')
-writer_loss = SummaryWriter('results/en-de-log/4.11.loss')
-
 
 logging.basicConfig(
     format='%(asctime)s | %(levelname)s | %(name)s | %(message)s',
@@ -280,10 +274,6 @@ def validate(args, trainer, task, epoch_itr, subsets):
         # log validation stats
         stats = get_valid_stats(args, trainer, agg.get_smoothed_values())
         progress.print(stats, tag=subset, step=trainer.get_num_updates())
-
-        writer.add_scalar('valid/bleu', stats['bleu'], epoch_itr.epoch)
-        writer_loss.add_scalar('valid/loss', stats['loss'], epoch_itr.epoch)
-
 
         valid_losses.append(stats[args.best_checkpoint_metric])
     return valid_losses

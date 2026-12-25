@@ -11,15 +11,15 @@ import logging
 import math
 import os
 import sys
-import random
 
 import torch
-import sacrebleu
 from fairseq import bleu, checkpoint_utils, options, progress_bar, tasks, utils
 from fairseq.meters import StopwatchMeter, TimeMeter
 
 
 def main(args):
+    if args.prefix_size or args.score_reference:
+        raise ValueError("Reference-conditioned generation is disabled for evaluation")
     assert args.path is not None, '--path required for generation!'
     assert not args.sampling or args.nbest == args.beam, \
         '--sampling requires --nbest to be equal to --beam'
@@ -123,12 +123,11 @@ def _main(args, output_file):
             if 'net_input' not in sample:
                 continue
 
-            prefix_tokens = None
-            if args.prefix_size > 0:
-                prefix_tokens = sample['target'][:, :args.prefix_size]
-
+            # The decoder must never receive a reference, including shifted targets.
+            inputs = dict(sample["net_input"])
+            inputs.pop("prev_output_tokens", None)
             gen_timer.start()
-            hypos = task.inference_step(generator, models, sample, prefix_tokens)
+            hypos = task.inference_step(generator, models, {"id": sample["id"], "net_input": inputs})
             num_generated_tokens = sum(len(h[0]['tokens']) for h in hypos)
             gen_timer.stop(num_generated_tokens)
 
@@ -162,122 +161,45 @@ def _main(args, output_file):
                 # Process top predictions
                 for j, hypo in enumerate(hypos[i][:args.nbest]):
                     hypo_tokens, hypo_str, alignment = utils.post_process_prediction(
-                                hypo_tokens=hypos[i][0]['tokens'].int().cpu(),
+                                hypo_tokens=hypo['tokens'].int().cpu(),
                                 src_str=src_str,
                                 alignment=hypo['alignment'],
                                 align_dict=align_dict,
                                 tgt_dict=tgt_dict,
                                 remove_bpe=args.remove_bpe)
-                    # ---------------decode 2 (enhanced)------------------------
-                    hypo_tokens_1, hypo_str_1, alignment = utils.post_process_prediction(
-                        hypo_tokens=hypos[i][1]['tokens'].int().cpu(),
-                        src_str=src_str,
-                        alignment=hypo['alignment'],
-                        align_dict=align_dict,
-                        tgt_dict=tgt_dict,
-                        remove_bpe=args.remove_bpe)
-
-                    hypo_tokens_2, hypo_str_2, alignment = utils.post_process_prediction(
-                        hypo_tokens=hypos[i][2]['tokens'].int().cpu(),
-                        src_str=src_str,
-                        alignment=hypo['alignment'],
-                        align_dict=align_dict,
-                        tgt_dict=tgt_dict,
-                        remove_bpe=args.remove_bpe)
-
-                    hypo_tokens_3, hypo_str_3, alignment = utils.post_process_prediction(
-                        hypo_tokens=hypos[i][3]['tokens'].int().cpu(),
-                        src_str=src_str,
-                        alignment=hypo['alignment'],
-                        align_dict=align_dict,
-                        tgt_dict=tgt_dict,
-                        remove_bpe=args.remove_bpe)
-
-                    hypo_tokens_4, hypo_str_4, alignment = utils.post_process_prediction(
-                        hypo_tokens=hypos[i][4]['tokens'].int().cpu(),
-                        src_str=src_str,
-                        alignment=hypo['alignment'],
-                        align_dict=align_dict,
-                        tgt_dict=tgt_dict,
-                        remove_bpe=args.remove_bpe)
-
-                    hypotheses = [
-                        hypo_str, hypo_str_1, hypo_str_2, hypo_str_3, hypo_str_4
-                    ]
-
-                    hypotheses_id = [
-                        hypo_tokens, hypo_tokens_1, hypo_tokens_2, hypo_tokens_3, hypo_tokens_4
-                    ]
-                    #
-                    all_results = []
-                    #
-                    for hypo in hypotheses:
-                        bleu_score = sacrebleu.corpus_bleu([hypo], [[target_str]]).score
-                        all_results.append(bleu_score)
-                    #
-                    max_index = all_results.index(max(all_results))
-                    second_best_index = all_results.index(sorted(all_results)[-2])
-                    #
-                    # # 90%概率选择最佳句子序号，10%概率选择第二佳句子序号
-                    if random.random() < 0.1:
-                        max_index = max_index
-                    else:
-                        max_index = second_best_index
-
-                    # 使用 selected_index 进行后续处理
-                    selected_hypo_str = hypotheses[max_index]
-                    selected_hypo_tokens = hypotheses_id[max_index]
-
-
                     if not args.quiet:
-                        # score = hypo['score'] / math.log(2)  # convert to base 2
-                        score = hypos[i][0]['score'] / math.log(2)  # convert to base 2
-
-
-                        print('H-{}\t{}\t{}'.format(sample_id, score, hypotheses[max_index]), file=output_file)
+                        score = hypo['score'] / math.log(2)  # convert to base 2
+                        print('H-{}\t{}\t{}'.format(sample_id, score, hypo_str), file=output_file)
                         print('P-{}\t{}'.format(
                             sample_id,
                             ' '.join(map(
                                 lambda x: '{:.4f}'.format(x),
                                 # convert from base e to base 2
-                                hypos[i][max_index]['positional_scores'].div_(math.log(2)).tolist(),
+                                hypo['positional_scores'].div(math.log(2)).tolist(),
                             ))
                         ), file=output_file)
 
-                    # ------------------------decode1(oral)--------------------------
-                    # if not args.quiet:
-                    #     score = hypo['score'] / math.log(2)  # convert to base 2
-                    #     print('H-{}\t{}\t{}'.format(sample_id, score, hypo_str), file=output_file)
-                    #     print('P-{}\t{}'.format(
-                    #         sample_id,
-                    #         ' '.join(map(
-                    #             lambda x: '{:.4f}'.format(x),
-                    #             # convert from base e to base 2
-                    #             hypo['positional_scores'].div_(math.log(2)).tolist(),
-                    #         ))
-                    #     ), file=output_file)
-                    #
-                    #
-                    #     if args.print_alignment:
-                    #         print('A-{}\t{}'.format(
-                    #             sample_id,
-                    #             ' '.join(['{}-{}'.format(src_idx, tgt_idx) for src_idx, tgt_idx in alignment])
-                    #         ), file=output_file)
-                    #
-                    #     if args.print_step:
-                    #         print('I-{}\t{}'.format(sample_id, hypo['steps']), file=output_file)
-                    #
-                    #     if getattr(args, 'retain_iter_history', False):
-                    #         for step, h in enumerate(hypo['history']):
-                    #             _, h_str, _ = utils.post_process_prediction(
-                    #                 hypo_tokens=h['tokens'].int().cpu(),
-                    #                 src_str=src_str,
-                    #                 alignment=None,
-                    #                 align_dict=None,
-                    #                 tgt_dict=tgt_dict,
-                    #                 remove_bpe=None,
-                    #             )
-                    #             print('E-{}_{}\t{}'.format(sample_id, step, h_str), file=output_file)
+
+                        if args.print_alignment:
+                            print('A-{}\t{}'.format(
+                                sample_id,
+                                ' '.join(['{}-{}'.format(src_idx, tgt_idx) for src_idx, tgt_idx in alignment])
+                            ), file=output_file)
+
+                        if args.print_step:
+                            print('I-{}\t{}'.format(sample_id, hypo['steps']), file=output_file)
+
+                        if getattr(args, 'retain_iter_history', False):
+                            for step, h in enumerate(hypo['history']):
+                                _, h_str, _ = utils.post_process_prediction(
+                                    hypo_tokens=h['tokens'].int().cpu(),
+                                    src_str=src_str,
+                                    alignment=None,
+                                    align_dict=None,
+                                    tgt_dict=tgt_dict,
+                                    remove_bpe=None,
+                                )
+                                print('E-{}_{}\t{}'.format(sample_id, step, h_str), file=output_file)
 
 
                     # Score only the top hypothesis
@@ -288,8 +210,7 @@ def _main(args, output_file):
                         if hasattr(scorer, 'add_string'):
                             scorer.add_string(target_str, hypo_str)
                         else:
-                            # scorer.add(target_tokens, hypo_tokens)
-                            scorer.add(target_tokens, hypotheses_id[max_index])
+                            scorer.add(target_tokens, hypo_tokens)
 
 
 

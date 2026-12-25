@@ -45,101 +45,42 @@ def _feature_file(*parts):
     return os.path.join(_dataset_root(), *parts)
 
 
-def load_src_img_features(data_path, split):
-    src_img_features = None
+def load_src_img_features(data_path, split, visual_mode="text-only", feature_dir=None):
+    """Training/validation always require aligned images. Never substitute a split."""
+    supervised = split.startswith(("train", "valid"))
+    if not supervised and visual_mode == "text-only":
+        return None
+    if visual_mode not in ("text-only", "matched", "noisy", "random", "blank"):
+        raise ValueError("Unknown visual mode " + visual_mode)
+    suffix = "" if supervised or visual_mode == "matched" else "." + visual_mode
+    stem = split + suffix
+    path = os.path.normpath(data_path)
+    name = os.path.basename(path)
+    if feature_dir:
+        paths = [os.path.join(feature_dir, stem + ".npy")]
+    else:
+        paths = [os.path.join(path, stem + ".npy")]
+        if name in ("data-bin-small-1", "data-bin-large-all"):
+            paths.append(_feature_file("Fashion-mmt", stem + ".npy"))
+        elif name == "en-de":
+            paths.append(os.path.join(path, stem + ".en-de.en.npy"))
+        elif "multi-30k" in path:
+            paths.append(_feature_file("multi-30k", name, stem + ".npy"))
+        elif "emmt" in path.lower():
+            paths.append(_feature_file("emmt", "EMMT", stem + ".npy"))
+        elif "wit" in path:
+            paths.append(_feature_file("wit", name, stem + ".npy"))
+    for filename in paths:
+        if os.path.isfile(filename):
+            data = np.load(filename, allow_pickle=False, mmap_mode="r")
+            if data.ndim == 2 and data.shape[1] == 49 * 2048:
+                data = data.reshape(-1, 49, 2048)
+            if data.shape[1:] != (49, 2048) or data.dtype.kind != "f":
+                raise ValueError(f"Expected floating [N,49,2048] in {filename}")
+            logger.info("Using %s image features from %s", stem, filename)
+            return data
+    raise FileNotFoundError(f"No features for {stem}. Expected one of {paths}")
 
-    #################Fashion-MMT################
-    if data_path == 'data-bin-small-1' or data_path == "data-bin-large-all":
-        if split == "valid":
-            src_img_features = np.load(_feature_file('Fashion-mmt', 'test.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('Fashion-mmt', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(_feature_file('Fashion-mmt', 'test.npy')).reshape(-1, 49, 2048)
-    ############################################
-
-    #########################Multi-30k###################
-    elif 'multi-30k/en-jp' in data_path:
-        if split == "valid":
-            src_img_features = np.load(_feature_file('multi-30k', 'en-jp', 'valid.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('multi-30k', 'en-jp', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(_feature_file('multi-30k', 'en-jp', 'test.npy')).reshape(-1, 49, 2048)
-
-    elif 'multi-30k/en-de' in data_path:
-        if split == "valid":
-            src_img_features = np.load(os.path.join(data_path, 'valid.en-de.en.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(os.path.join(data_path, 'train.en-de.en.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(os.path.join(data_path, 'test.en-de.en.npy')).reshape(-1, 49, 2048)
-
-    elif 'multi-30k/en-fr' in data_path:
-        if split == "valid":
-            src_img_features = np.load(_feature_file('multi-30k', 'en-fr', 'valid.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('multi-30k', 'en-fr', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(_feature_file('multi-30k', 'en-fr', 'test.npy')).reshape(-1, 49, 2048)
-
-    elif 'multi-30k/en-cs' in data_path:
-        if split == "valid":
-            src_img_features = np.load(_feature_file('multi-30k', 'en-cs', 'valid.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('multi-30k', 'en-cs', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(_feature_file('multi-30k', 'en-cs', 'test.npy')).reshape(-1, 49, 2048)
-
-    ###########################EMMT############################
-    elif  'emmt' in data_path:
-        if split == "valid":
-            src_img_features = np.load(_feature_file('emmt', 'EMMT', 'valid.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('emmt', 'EMMT', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features =  np.load(_feature_file('emmt', 'EMMT', 'valid.npy')).reshape(-1, 49, 2048)
-    ###########################################################
-
-    #############################WIT####################
-    elif data_path == 'wit/en_ro':
-        if split == "valid":
-            src_img_features = np.load(_feature_file('wit', 'en_ro', 'valid.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('wit', 'en_ro', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(_feature_file('wit', 'en_ro', 'test.npy')).reshape(-1, 49, 2048)
-    elif data_path == 'wit/en_fr':
-        if split == "valid":
-            src_img_features = np.load(_feature_file('wit', 'en_fr', 'valid.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('wit', 'en_fr', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(_feature_file('wit', 'en_fr', 'test.npy')).reshape(-1, 49, 2048)
-    elif data_path == 'wit/en_de':
-        if split == "valid":
-            src_img_features = np.load(_feature_file('wit', 'en_de', 'valid.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('wit', 'en_de', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(_feature_file('wit', 'en_de', 'test.npy')).reshape(-1, 49, 2048)
-    elif data_path == 'wit/en_es':
-        if split == "valid":
-            src_img_features = np.load(_feature_file('wit', 'en_es', 'valid.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('wit', 'en_es', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(_feature_file('wit', 'en_es', 'test.npy')).reshape(-1, 49, 2048)
-    elif data_path == 'wit/en_af':
-        if split == "valid":
-            src_img_features = np.load(_feature_file('wit', 'en_af', 'valid.npy')).reshape(-1, 49, 2048)
-        elif split == 'train':
-            src_img_features = np.load(_feature_file('wit', 'en_af', 'train.npy')).reshape(-1, 49, 2048)
-        else:
-            src_img_features = np.load(_feature_file('wit', 'en_af', 'test.npy')).reshape(-1, 49, 2048)
-    ####################################################
-
-    return src_img_features
 
 def load_langpair_dataset(
     data_path,
@@ -149,7 +90,7 @@ def load_langpair_dataset(
     combine, dataset_impl, upsample_primary,
     left_pad_source, left_pad_target, max_source_positions,
     max_target_positions, prepend_bos=False, load_alignments=False,
-    truncate_source=False
+    truncate_source=False, visual_mode="text-only", feature_dir=None
 ):
 
     def split_exists(split, src, tgt, lang, data_path):
@@ -183,7 +124,11 @@ def load_langpair_dataset(
                 'src_dict.eos()',
             )
 
-        src_img_features = load_src_img_features(data_path, split)
+        if k > 0:
+            raise ValueError("Multimodal shards require pre-aligned concatenation")
+        src_img_features = load_src_img_features(data_path, split_k, visual_mode, feature_dir)
+        if src_img_features is not None and len(src_img_features) != len(src_dataset):
+            raise ValueError(f"{split_k}: image/text count mismatch")
         src_datasets.append(src_dataset)
         tgt_datasets.append(
             data_utils.load_indexed_dataset(prefix + tgt, tgt_dict, dataset_impl)
@@ -259,6 +204,9 @@ class TranslationTask(FairseqTask):
     def add_args(parser):
         """Add task-specific arguments to the parser."""
         # fmt: off
+        parser.add_argument('--test-visual-mode', default='text-only',
+                            choices=['text-only', 'matched', 'noisy', 'blank', 'random'])
+        parser.add_argument('--feature-dir', help='Directory with split-specific .npy features')
         parser.add_argument('--data', help='colon separated path to data directories list, \
                             will be iterated upon during epochs in round-robin manner')
         parser.add_argument('-s', '--source-lang', default=None, metavar='SRC',
@@ -362,6 +310,8 @@ class TranslationTask(FairseqTask):
                     max_target_positions=self.args.max_target_positions,
                     load_alignments=self.args.load_alignments,
                     truncate_source=self.args.truncate_source,
+                    visual_mode=getattr(self.args, "test_visual_mode", "text-only"),
+                    feature_dir=getattr(self.args, "feature_dir", None),
                 )
 
     def build_dataset_for_inference(self, src_tokens, src_lengths):

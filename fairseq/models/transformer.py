@@ -2,10 +2,8 @@
 #
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
-from tensorboardX import SummaryWriter
 import math
 from typing import Any, Dict, List, NamedTuple, Optional
-import matplotlib.pyplot as plt
 import torch
 import random
 import numpy as np
@@ -359,7 +357,7 @@ EncoderOut = NamedTuple(
         ("encoder_padding_mask", Tensor),  # B x T
         ("encoder_embedding", Tensor),  # B x T x C
         ("encoder_states", Optional[List[Tensor]]),  # List[T x B x C]
-        ("feature_bank", Tensor)
+        ("feature_bank", Dict[str, Tensor])
     ],
 )
 
@@ -458,87 +456,41 @@ class TransformerEncoder(FairseqEncoder):
         x, encoder_embedding = self.forward_embedding(src_tokens)
         x = x.transpose(0, 1)
 
-        x_vae = x
-
-        ######################feature memory bank####################
-        Feature_bank = {idx:{} for idx in range(len(self.layers)+len(self.layers_vae))}
-        #############################################################
-
-
-        Feature_bank['origin_src_img_features'] = src_img_features
-
-
         encoder_padding_mask = src_tokens.eq(self.padding_idx)
-
-        # B x T x C -> T x B x C
-
-        src_img_features = self.img_fc(src_img_features.to(torch.float16))
-
-        Feature_bank['fc_src_img_features'] = src_img_features
-
-        src_img_features = src_img_features.transpose(0, 1)     # 49 * batch * dim
-
-        batch_len = src_lengths[0].item()
-
-        encoder_padding_mask_image = torch.sum(src_img_features, dim=-1).eq(0).transpose(0, 1)
-
         encoder_states = [] if return_all_hiddens else None
-
-        if split=='train' or split=='valid':
-
-        ##########################Transformer Vae############################
-            for idx_vae, layer_vae in enumerate(self.layers_vae):
-                x_vae = layer_vae(x_vae, encoder_padding_mask, idx_vae)
-                x_vae_generator,mu,var = self.transformer_vae(x_vae)
-                Feature_bank['vae_generator'], Feature_bank['mu'],Feature_bank['var']  = x_vae_generator, mu, var
-                src_img_features_specific, src_img_features_common = self.DecoupleNetwork(src_img_features)
-                Feature_bank[idx_vae]['src_img_features_specific'] = src_img_features_specific
-                Feature_bank[idx_vae]['src_img_features_common'] = src_img_features_common
-
-
-
-            for idx, layer in enumerate(self.layers):
-                # add LayerDrop (see https://arxiv.org/abs/1909.11556 for description)
-                dropout_probability = torch.empty(1).uniform_()
-                if not self.training or (dropout_probability > self.encoder_layerdrop):
-                    # x, src_img_features = layer(x, src_img_features_specific, encoder_padding_mask, idx)
-                    x, src_img_features = layer(x, src_img_features_specific, encoder_padding_mask, idx)
-                    Feature_bank[idx]['text_representation'] = x.detach().cpu().numpy()
-                    Feature_bank[idx]['vision_representation'] = src_img_features.detach().cpu().numpy()
-
-
-
-            if return_all_hiddens:
-                assert encoder_states is not None
-                encoder_states.append(x)
-
-
+        bank = {}
+        if src_img_features is None and (self.training or (split or "").startswith(("train", "valid"))):
+            raise ValueError("Training and validation require paired image features")
+        if src_img_features is None or (split or "").startswith(("train", "valid")) or self.training:
+            text = x
+            for idx, layer in enumerate(self.layers_vae):
+                text = layer(text, encoder_padding_mask, idx)
+            generated, mu, logvar = self.transformer_vae(text)
+            keep = (~encoder_padding_mask).t().unsqueeze(-1)
+            pooled = generated.masked_fill(~keep, 0).sum(0) / keep.sum(0).clamp_min(1)
+            virtual = pooled.unsqueeze(0).expand(49, -1, -1)
+            bank.update(generated=generated, mu=mu, logvar=logvar)
+        if src_img_features is None:
+            visual = virtual
         else:
-
-            for idx_vae, layer_vae in enumerate(self.layers_vae):
-                x_vae = layer_vae(x_vae, encoder_padding_mask, idx_vae)
-                x_vae_generator,_, _= self.transformer_vae(x_vae)
-                src_img_features_specific, src_img_features_common = self.DecoupleNetwork(x_vae_generator)
-
-
-            for idx, layer in enumerate(self.layers):
-            #     # add LayerDrop (see https://arxiv.org/abs/1909.11556 for description)
-                dropout_probability = torch.empty(1).uniform_()
-                if not self.training or (dropout_probability > self.encoder_layerdrop):
-                    x, _ = layer(x, src_img_features_specific, encoder_padding_mask, idx)
-
-            if self.layer_norm is not None:
-                x = self.layer_norm(x)
-                if return_all_hiddens:
-                    encoder_states[-1] = x
-
+            visual = self.img_fc(src_img_features.to(self.img_fc.weight.dtype)).transpose(0, 1)
+        specific, common = self.DecoupleNetwork(visual)
+        bank.update(specific=specific, common=common)
+        bank["text"] = x
+        for idx, layer in enumerate(self.layers):
+            if not self.training or torch.rand(()).item() >= self.encoder_layerdrop:
+                x, bank["text"] = layer(x, specific, encoder_padding_mask, idx, return_text=True)
+            if return_all_hiddens:
+                encoder_states.append(x)
+        if self.layer_norm is not None:
+            x = self.layer_norm(x)
 
         return EncoderOut(
             encoder_out=x,
             encoder_embedding=encoder_embedding,  # B x T x C
             encoder_padding_mask = encoder_padding_mask,
             encoder_states=encoder_states,  # List[T x B x C]
-            feature_bank = Feature_bank
+            feature_bank=bank
         )
 
 
@@ -1023,7 +975,7 @@ def transformer_iwslt_de_en(args):
     args.decoder_ffn_embed_dim = getattr(args, "decoder_ffn_embed_dim", 1024)
     args.decoder_attention_heads = getattr(args, "decoder_attention_heads", 8)
     args.decoder_layers = getattr(args, "decoder_layers", 6)
-    args.gating_dim = getattr(args, "gating_dim", 512)
+    args.gating_dim = getattr(args, "gating_dim", args.encoder_embed_dim)
     base_architecture(args)
 
 
@@ -1238,16 +1190,6 @@ class TransformerVAE(nn.Module):
         return mu + eps * std
 
     def forward(self, x):
-        x_flat = x.view(-1, x.size(2))
-
-        latent_params = self.to_latent(x_flat)
-        mu, logvar = torch.chunk(latent_params, 2, dim=-1)
-
-        z = self.reparameterize(mu, logvar)
-
-        decoded = self.decoder(z)
-        decoded = decoded.view(x.size())
-        final_output = (torch.mean(decoded,dim=0)).repeat(49,1,1)
-
-        return final_output, mu.view(x.size(1),x.size(0),-1), logvar.view(x.size(1),x.size(0),-1)
-
+        mu, logvar = self.to_latent(x).chunk(2, dim=-1)
+        z = self.reparameterize(mu, logvar) if self.training else mu
+        return self.decoder(z), mu, logvar

@@ -115,7 +115,7 @@ class TransformerEncoderLayer(nn.Module):
         return torch.where(i > boundary, one_matrix, zero_matrix)
 
 
-    def forward(self, x, src_img_features, encoder_padding_mask,idx, attn_mask: Optional[Tensor] = None):
+    def forward(self, x, src_img_features, encoder_padding_mask,idx, attn_mask: Optional[Tensor] = None, return_text=False):
         """
         Args:
             x (Tensor): input to the layer of shape `(seq_len, batch, embed_dim)`
@@ -173,9 +173,10 @@ class TransformerEncoderLayer(nn.Module):
         # src_img_features = self.image_encoder(lay_idx, src_img_features, encoder_padding_mask_image)
 
         ########  gating between x_character and src_img_features  ########
-        x, gate = self.gating(x, src_img_features)
-
-        return x,  src_img_features
+        fused, _ = self.gating(x, src_img_features)
+        if return_text:
+            return fused, x
+        return fused, src_img_features
 
 
 
@@ -520,7 +521,6 @@ class GatingMechanism(nn.Module):
         if x.size(-1) != grid_img_features.size(-1):
             grid_img_features = self.fc_specific_domain(grid_img_features)
         t, b, c = x.shape
-        grid_img_features = grid_img_features / torch.sqrt(torch.tensor(b*b))
         grid_img_features = torch.mean(grid_img_features, dim=0, keepdim=True)  ## 1*batch*dim
 
         grid_img_features = grid_img_features.expand(t, b, c)
